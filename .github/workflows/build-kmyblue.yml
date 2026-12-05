@@ -7,6 +7,11 @@ on:
         description: 'ビルドする本家 kmyblue のタグ名 (例: kb24.1-lts)'
         required: true
         type: string
+      no_cache:
+        description: 'キャッシュを使わずに再ビルドする (OSパッケージ等の脆弱性修正時)'
+        required: false
+        default: false
+        type: boolean
 
 env:
   REGISTRY: ghcr.io
@@ -64,6 +69,34 @@ jobs:
           repository: ${{ env.UPSTREAM_REPO }}
           ref: ${{ inputs.tag_name }}
 
+      # 脆弱性対策パッチの適用 (Gemfile.lock, yarn.lock, streaming/Dockerfile)
+      - name: Apply security patches to upstream dependencies
+        run: |
+          set -euo pipefail
+
+          # 1. Ruby gems の脆弱性修正 (rack, rack-protection, webauthn, websocket-driver, websocket-extensions)
+          RUBY_VER=$(sed -n 's/^ARG RUBY_VERSION="\([^"]*\)"/\1/p' Dockerfile | head -n1)
+          DEBIAN_VER=$(sed -n 's/^ARG DEBIAN_VERSION="\([^"]*\)"/\1/p' Dockerfile | head -n1)
+          RUBY_VER="${RUBY_VER:-$(cat .ruby-version)}"
+          DEBIAN_VER="${DEBIAN_VER:-trixie}"
+          docker run --rm -v "$PWD":/app -w /app "ruby:${RUBY_VER}-slim-${DEBIAN_VER}" \
+            bash -c "apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null && bundle lock --update rack rack-protection webauthn websocket-driver websocket-extensions"
+
+          # 2. Node.js パッケージの脆弱性修正 (body-parser, path-to-regexp, proxy-addr, source-map-js, undici, ws)
+          jq '.resolutions = ((.resolutions // {}) + {
+            "body-parser": "^2.4.0",
+            "path-to-regexp@^8.0.0": "^8.4.0",
+            "proxy-addr": "^2.0.8",
+            "source-map-js": "^1.2.2",
+            "undici": "^8.12.2",
+            "ws": "^8.23.0"
+          })' package.json > package.json.tmp && mv package.json.tmp package.json
+          command -v corepack >/dev/null || npm i -g corepack
+          corepack yarn install --mode=update-lockfile
+
+          # 3. streaming イメージから実行時不要な npm (tar の脆弱性を含む) を削除
+          sed -i '/^USER mastodon$/i RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx' streaming/Dockerfile
+
       # GHCR へのログイン
       - name: Log in to the Container registry
         uses: docker/login-action@v3
@@ -83,6 +116,8 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          pull: true
+          no-cache: ${{ inputs.no_cache }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=main-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=main-${{ matrix.arch }}
@@ -95,6 +130,8 @@ jobs:
           context: .
           file: ./streaming/Dockerfile
           platforms: ${{ matrix.platform }}
+          pull: true
+          no-cache: ${{ inputs.no_cache }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-streaming,push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=streaming-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=streaming-${{ matrix.arch }}
