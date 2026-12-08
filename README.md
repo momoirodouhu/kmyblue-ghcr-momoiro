@@ -1,4 +1,2 @@
 # kmyblue-ghcr-momoiro
-[kmyblue](https://github.com/kmycode/mastodon)のビルド済みイメージを作るところ
-
-momoiroフォーク版
+moved to https://github.com/momoirodouhu/kmyblue-images/
